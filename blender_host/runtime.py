@@ -33,12 +33,19 @@ _collider_follow_cache = {}
 _animation_revision = 0
 
 EDIT_REVISION_REASON = (
-    "which bones an armature animates, and which colliders ride which bone, are both read "
+    "which channels an armature animates, and which colliders ride which bone, are both read "
     "by walking data that grows with the file rather than with the cloth, so both are kept "
     "until something could have changed them; keying a bone, muting a strip, reparenting a "
     "collider, loading a file and undoing all reach the dependency graph, and playback does "
     "not, which is exactly the split this counter needs: the walk happens on the edit and "
-    "never on the frame")
+    "never on the frame. The bake is the one edit that does not get there in time: it mutes "
+    "and writes curves and steps frames inside a single operator, with no graph update "
+    "between them, so it announces its edit itself")
+
+
+def notify_animation_edited():
+    global _animation_revision
+    _animation_revision += 1
 
 
 @persistent
@@ -1088,7 +1095,7 @@ def _interactive_step(scene, bodies, delta):
     global _interactive_stepping
     _interactive_stepping = True
     try:
-        if any(armature.animated_bone_names(obj) for obj in bodies):
+        if any(armature.animated_channels(obj) for obj in bodies):
             scene.frame_set(scene.frame_current)
         solve_frame(scene, delta, bodies)
         bpy.context.view_layer.update()

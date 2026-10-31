@@ -69,7 +69,7 @@ def iter_nla_fcurves(obj):
             continue
         for strip in track.strips:
             action = strip.action
-            if action is None:
+            if action is None or strip.mute:
                 continue
             if action_supports_slots(action):
                 for layer in action.layers:

@@ -143,6 +143,7 @@ class RCP_OT_bake(bpy.types.Operator):
                 if fcurve.data_path in targets and not fcurve.mute:
                     fcurve.mute = True
                     muted.append(fcurve)
+            runtime.notify_animation_edited()
 
         original_frame = scene.frame_current
         body = world.enroll_body(scene, obj)
@@ -187,6 +188,7 @@ class RCP_OT_bake(bpy.types.Operator):
             for fcurve in written:
                 fcurve.mute = False
 
+            runtime.notify_animation_edited()
             body.live = original_live and not self.disable_live
             scene.frame_set(original_frame)
 

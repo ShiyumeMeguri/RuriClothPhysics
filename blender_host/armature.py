@@ -181,45 +181,55 @@ POSE_BASIS_DTYPE = np.float32
 
 IDENTITY_MATRIX = np.eye(4, dtype=POSE_BASIS_DTYPE)
 
+POSE_CHANNELS = ("location", "rotation", "scale")
+
 ANIMATION_POSE_REST_REASON = (
-    "the animation pose the solver solves against is the basis with every driven bone "
-    "nothing animates put back to rest, and that is done in this array rather than by "
-    "writing rest onto the armature, because the write is a change to a datablock the "
-    "dependency graph owns and blender answers it by evaluating the whole rig -- twenty two "
-    "milliseconds a frame on this character to recover a matrix already known to be the "
-    "identity. Which bones nothing animates is a property of the curves, the strips and the "
-    "drivers the armature carries, so it is asked of them; a bone some curve does drive "
-    "keeps whatever its basis holds, because for that bone the basis is the animation, and "
-    "blender rewrites it from the curve on every frame anyway")
+    "the animation pose the solver solves against is the basis with every channel of a "
+    "driven bone that nothing animates put back to rest, and that is done in this array "
+    "rather than by writing rest onto the armature, because the write is a change to a "
+    "datablock the dependency graph owns and blender answers it by evaluating the whole rig "
+    "-- twenty two milliseconds a frame on this character to recover a matrix already known "
+    "to be the identity. Which channels nothing animates is a property of the curves, the "
+    "strips and the drivers the armature carries, so it is asked of them, by channel and "
+    "not by bone: blender rewrites from the curves only the channels a curve it evaluates "
+    "drives, so a channel whose curve is muted, or that has none, still holds the last "
+    "solve, and reading that back as the animation hands the solver its own answer every "
+    "frame; on a bone with a muted rotation and a live location curve that measured a "
+    "stretch growing to 2.2 times over 4600 frames")
 
-_BONE_DATA_PATH = re.compile(r'pose\.bones\["((?:[^"\\]|\\.)*)"\]')
-
-
-def _bone_of_data_path(data_path):
-    match = _BONE_DATA_PATH.match(data_path)
-    if match is None:
-        return ""
-    return match.group(1).replace('\\"', '"').replace("\\\\", "\\")
+_BONE_DATA_PATH = re.compile(r'pose\.bones\["((?:[^"\\]|\\.)*)"\]\.(\w+)$')
+_ROTATION_PROPERTY_OF_MODE = {'QUATERNION': "rotation_quaternion", 'AXIS_ANGLE': "rotation_axis_angle"}
 
 
-def animated_bone_names(obj):
+def _channel_of_property(pose_bone, name):
+    if name == "location" or name == "scale":
+        return name
+    if name == _ROTATION_PROPERTY_OF_MODE.get(pose_bone.rotation_mode, "rotation_euler"):
+        return "rotation"
+    return None
+
+
+def animated_channels(obj):
     from . import compat
-    names = set()
-    for fcurve in compat.iter_object_fcurves(obj):
-        name = _bone_of_data_path(fcurve.data_path)
-        if name:
-            names.add(name)
-    for fcurve in compat.iter_nla_fcurves(obj):
-        name = _bone_of_data_path(fcurve.data_path)
-        if name:
-            names.add(name)
-    animation = obj.animation_data
-    if animation is not None:
-        for driver in animation.drivers:
-            name = _bone_of_data_path(driver.data_path)
-            if name:
-                names.add(name)
-    return names
+    pose_bones = obj.pose.bones
+    sources = [compat.iter_object_fcurves(obj), compat.iter_nla_fcurves(obj)]
+    if obj.animation_data is not None:
+        sources.append(obj.animation_data.drivers)
+    channels = {}
+    for source in sources:
+        for fcurve in source:
+            group = fcurve.group
+            if fcurve.mute or not fcurve.is_valid or fcurve.is_empty or (group is not None and group.mute):
+                continue
+            match = _BONE_DATA_PATH.match(fcurve.data_path)
+            if match is None:
+                continue
+            name = match.group(1).replace('\\"', '"').replace("\\\\", "\\")
+            pose_bone = pose_bones.get(name)
+            channel = _channel_of_property(pose_bone, match.group(2)) if pose_bone is not None else None
+            if channel is not None:
+                channels.setdefault(name, set()).add(channel)
+    return channels
 
 POSE_BUFFER_REASON = (
     "the frame reads the whole basis plane once and writes it back once, out of one buffer "
@@ -235,6 +245,9 @@ class PoseBuffer:
     def __init__(self):
         self.flat = None
         self.rest_rows = np.zeros(0, dtype=np.int64)
+        self.rest_location_rows = np.zeros(0, dtype=np.int64)
+        self.rest_rotation_rows = np.zeros(0, dtype=np.int64)
+        self.rest_scale_rows = np.zeros(0, dtype=np.int64)
         self.rest_token = None
 
     def _resize(self, count):
@@ -251,17 +264,38 @@ class PoseBuffer:
     def rest_driven_rows(self, obj, bone_names, pose_index, token):
         if self.rest_token == token:
             return self.rest_rows
-        animated = animated_bone_names(obj)
-        rows = {int(pose_index[position]) for position, name in enumerate(bone_names)
-                if int(pose_index[position]) >= 0 and name not in animated}
-        self.rest_rows = np.array(sorted(rows), dtype=np.int64)
+        animated = animated_channels(obj)
+        rows = {channel: set() for channel in POSE_CHANNELS}
+        for position, name in enumerate(bone_names):
+            row = int(pose_index[position])
+            if row < 0:
+                continue
+            driven = animated.get(name, ())
+            for channel in POSE_CHANNELS:
+                if channel not in driven:
+                    rows[channel].add(row)
+        whole = rows["location"] & rows["rotation"] & rows["scale"]
+        self.rest_rows = np.array(sorted(whole), dtype=np.int64)
+        self.rest_location_rows = np.array(sorted(rows["location"] - whole), dtype=np.int64)
+        self.rest_rotation_rows = np.array(sorted(rows["rotation"] - whole), dtype=np.int64)
+        self.rest_scale_rows = np.array(sorted(rows["scale"] - whole), dtype=np.int64)
         self.rest_token = token
         return self.rest_rows
 
     def read_animation(self, obj, rest_rows):
         matrices = self.read(obj)
+        basis = self.flat.reshape(-1, 4, 4)
         if rest_rows.size:
-            self.flat.reshape(-1, 4, 4)[rest_rows] = IDENTITY_MATRIX
+            basis[rest_rows] = IDENTITY_MATRIX
+        if self.rest_location_rows.size:
+            basis[self.rest_location_rows, 3, :3] = 0.0
+        if self.rest_rotation_rows.size:
+            lengths = np.linalg.norm(basis[self.rest_rotation_rows, :3, :3], axis=2)
+            basis[self.rest_rotation_rows, :3, :3] = lengths[:, :, None] * IDENTITY_MATRIX[:3, :3]
+        if self.rest_scale_rows.size:
+            axes = basis[self.rest_scale_rows, :3, :3]
+            lengths = np.linalg.norm(axes, axis=2, keepdims=True)
+            basis[self.rest_scale_rows, :3, :3] = axes / np.maximum(lengths, np.finfo(POSE_BASIS_DTYPE).tiny)
         return matrices
 
     def matrices(self):
