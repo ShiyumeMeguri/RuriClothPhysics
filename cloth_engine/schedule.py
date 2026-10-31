@@ -229,17 +229,27 @@ FAMILY_SPECIFICATION_TABLE = (
         (("particle", "team"),), ()),
     ("publish_bone_transform", _families.publish_bone_transform,
         (("particle", "team"),), ()),
+    ("publish_previous_bone_transform", _families.publish_previous_bone_transform,
+        (("particle", "team"),), ()),
     ("commit_collider_frame_pose", _families.commit_collider_frame_pose,
         (("collider", "team"),), ()),
     ("close_team_frame", _families.close_team_frame, (("team", "enabled"),), ()),
 )
+
+PREVIOUS_POSE_PUBLISH_REASON = (
+    "the publish that opens a frame hands a chain hanging off another team's bone the pose that "
+    "bone was solved to last frame, before the chain is skinned; a team being reset has no such "
+    "pose -- in the first solve of a session its positions were never written, so the row "
+    "collapsed to the world origin and the chain's root was skinned there for one frame, and "
+    "after a jump of the timeline they are from before the jump -- so it stays out and the row "
+    "keeps the animation pose the host just wrote, which is what that team restarts from")
 
 FRAME_SCHEDULE = (
     ("resolve_team_synchronization_top", ()),
     ("snapshot_team_synchronization_clock", ()),
     ("apply_team_synchronization_clock", ()),
     ("advance_team_frame_clock", ()),
-    ("publish_bone_transform", ()),
+    ("publish_previous_bone_transform", ()),
     ("skin_particle_pose", ()),
     ("resolve_team_negative_scale", ()),
     ("resolve_team_frame_pose", ()),

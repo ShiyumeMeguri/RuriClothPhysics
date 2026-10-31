@@ -3498,6 +3498,26 @@ def publish_bone_transform(state: ClothState, substep: int, level: int, iteratio
 
 
 @wp.func
+def publish_previous_bone_transform_element(state: ClothState, thread_index: int, substep: int,
+        level: int, iteration: int):
+    p = thread_index
+    mt = state.particle.team[p]
+    if kernels.team_frame_mask(state.team.enabled, state.team.valid, state.team.component_world_scale,
+            mt) and state.team.reset_pending[mt] == 0:
+        kernels.do_publish_bone_transform(p, state.particle.publish_transform,
+                state.particle.bone_row, state.particle.publish_position,
+                state.particle.aim_child, state.particle.aim_rest_reach,
+                state.particle.positions, state.particle.rotations,
+                state.particle.vertex_to_transform_rotations, state.transform.world,
+                state.transform.solved)
+
+
+@wp.kernel
+def publish_previous_bone_transform(state: ClothState, substep: int, level: int, iteration: int):
+    publish_previous_bone_transform_element(state, wp.tid(), substep, level, iteration)
+
+
+@wp.func
 def commit_collider_frame_pose_element(state: ClothState, thread_index: int, substep: int,
         level: int, iteration: int):
     ci = thread_index
